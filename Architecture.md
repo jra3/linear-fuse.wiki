@@ -6,9 +6,9 @@ LinearFS bridges Linux filesystems and Linear's GraphQL API, presenting issues a
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                         User Space                               │
+│                         User Space                              │
 │  ┌──────────┐    ┌──────────────────────────────────────────┐   │
-│  │  Shell   │    │              LinearFS                     │   │
+│  │  Shell   │    │              LinearFS                    │   │
 │  │  Editor  │    │  ┌────────┐  ┌───────┐  ┌────────────┐   │   │
 │  │  Tools   │───▶│  │  FUSE  │──│ Cache │──│ API Client │   │   │
 │  └──────────┘    │  │ Nodes  │  │ Layer │  │            │   │   │
