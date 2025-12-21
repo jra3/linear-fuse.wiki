@@ -29,236 +29,465 @@ LinearFS uses a two-tier caching strategy to minimize API calls while ensuring d
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## Internal Cache Implementation
+---
 
-Location: `internal/cache/cache.go`
+## Cache Inventory
 
-### Generic TTL Cache
+LinearFS maintains 20 separate caches:
+
+| Cache | Type | TTL | Key Format | Description |
+|-------|------|-----|------------|-------------|
+| `teamCache` | `[]Team` | 60s | `"teams"` | All teams |
+| `issueCache` | `[]Issue` | 60s | `"issues:{teamID}"` | All issues for a team (master cache) |
+| `issueByIdCache` | `Issue` | 60s | `"{identifier}"` (e.g., `"ENG-123"`) | Individual issues by identifier |
+| `filteredIssueCache` | `[]Issue` | 60s | `"{filter}:{teamID}:{value}"` | Filtered issue views |
+| `stateCache` | `[]State` | 600s | `"states:{teamID}"` | Workflow states (10x TTL) |
+| `labelCache` | `[]Label` | 600s | `"labels:{teamID}"` | Team + workspace labels (10x TTL) |
+| `cycleCache` | `[]Cycle` | 60s | `"cycles:{teamID}"` | Team cycles/sprints |
+| `cycleIssueCache` | `[]CycleIssue` | 60s | `"cycle-issues:{cycleID}"` | Issues in a cycle |
+| `projectCache` | `[]Project` | 60s | `"projects:{teamID}"` | Team projects |
+| `projectIssueCache` | `[]ProjectIssue` | 60s | `"project-issues:{projectID}"` | Issues in a project |
+| `myIssueCache` | `[]Issue` | 60s | `"my"` | Viewer's assigned issues |
+| `myCreatedCache` | `[]Issue` | 60s | `"created"` | Viewer's created issues |
+| `myActiveCache` | `[]Issue` | 60s | `"active"` | Viewer's active (non-closed) issues |
+| `userCache` | `[]User` | 600s | `"users"` or `"members:{teamID}"` | Users/team members (10x TTL) |
+| `userIssueCache` | `[]Issue` | 60s | `"user-issues:{userID}"` | Issues assigned to a user |
+| `commentCache` | `[]Comment` | 60s | `"comments:{issueID}"` | Comments on an issue |
+| `documentCache` | `[]Document` | 60s | `"docs:{scope}:{id}"` | Documents (issue/project/team) |
+| `initiativeCache` | `[]Initiative` | 60s | `"initiatives"` | All initiatives |
+| `milestoneCache` | `[]Milestone` | 60s | `"milestones:{projectID}"` | Project milestones |
+| `projectUpdateCache` | `[]ProjectUpdate` | 60s | `"project-updates:{projectID}"` | Project status updates |
+| `initiativeUpdateCache` | `[]InitiativeUpdate` | 60s | `"initiative-updates:{initiativeID}"` | Initiative status updates |
+
+### Filtered Issue Cache Keys
+
+| Filter Type | Key Format | Example |
+|-------------|------------|---------|
+| By status | `"status:{teamID}:{statusName}"` | `"status:abc123:Todo"` |
+| By priority | `"priority:{teamID}:{level}"` | `"priority:abc123:2"` |
+| By label | `"label:{teamID}:{labelName}"` | `"label:abc123:Bug"` |
+| By assignee | `"assignee:{teamID}:{userID}"` | `"assignee:abc123:user456"` |
+| Unassigned | `"unassigned:{teamID}"` | `"unassigned:abc123"` |
+
+---
+
+## Cold Cache Fetch Characteristics
+
+When cache is empty (cold start or after TTL expiry):
+
+### Team Issues (`issueCache`)
+
+```
+Access: ls /teams/ENG/issues/
+API Calls: ceil(total_issues / 100) - paginated
+Example: 500 issues = 5 API calls
+         10,000 issues = 100 API calls
+Latency: 2-5 seconds (small), 25-30 seconds (10k+ issues)
+```
+
+**Side effect:** Also populates `issueByIdCache` for each fetched issue via `cacheIssuesByIdentifier()`.
+
+### Filtered Issues (`filteredIssueCache`)
+
+```
+Access: ls /teams/ENG/by/status/Todo/
+```
+
+| Scenario | API Calls | Latency |
+|----------|-----------|---------|
+| Master cache populated | 0 (client-side filter) | <1ms |
+| Master cache empty | ceil(matching_issues / 100) | 1-3s |
+
+### Individual Issue (`issueByIdCache`)
+
+```
+Access: cat /teams/ENG/issues/ENG-123/issue.md
+```
+
+| Scenario | API Calls |
+|----------|-----------|
+| In `issueByIdCache` | 0 |
+| Not cached, but in `issueCache` | 0 (extracted) |
+| Completely cold | 1 |
+
+### Comments, Documents, Labels
+
+```
+Access: ls .../comments/ or .../docs/ or .../labels/
+API Calls: 1 per resource type
+```
+
+---
+
+## In-Place Cache Updates
+
+These operations update the cache directly after successful API mutations:
+
+### Issue Update - `IssueFileNode.Flush()`
 
 ```go
-type Cache[T any] struct {
-    entries    map[string]entry[T]
-    ttl        time.Duration
-    maxEntries int
-}
+// API returns the updated issue
+updatedIssue, err := client.UpdateIssue(ctx, issueID, updates)
 
-type entry[T] struct {
-    value     T
-    expiresAt time.Time
-}
+// In-place update (NOT invalidation)
+lfs.UpdateCachedIssue(updatedIssue)  // issueByIdCache[identifier] = updatedIssue
+i.issue = *updatedIssue               // Local node state
 ```
 
-### Features
+**Result:** Next read sees updated data without API call.
 
-| Feature | Description |
-|---------|-------------|
-| Type-safe | Generic `Cache[T]` with compile-time type checking |
-| TTL-based | Entries expire after configurable duration |
-| Max entries | Evicts oldest-expiring entry when full |
-| Prefix delete | `DeleteByPrefix()` for bulk invalidation |
-| Thread-safe | Protected by RWMutex |
-| Background cleanup | Goroutine removes expired entries |
-
-### API
+### Comment Create - `NewCommentNode.Flush()`
 
 ```go
-cache := cache.New[[]api.Issue](60*time.Second, 10000)
+comment, err := client.CreateComment(ctx, issueID, body)
 
-cache.Set("key", issues)           // Store with TTL
-issues, ok := cache.Get("key")     // Retrieve if not expired
-cache.Delete("key")                // Remove single entry
-cache.DeleteByPrefix("filtered:")  // Remove all matching
-cache.Stop()                       // Stop background cleanup
-```
-
-## LinearFS Caches
-
-Defined in `internal/fs/linearfs.go`:
-
-### Fast-Changing Data (60s TTL)
-
-| Cache | Type | Purpose |
-|-------|------|---------|
-| `teamCache` | `[]Team` | Organization teams |
-| `issueCache` | `[]Issue` | All issues per team |
-| `issueByIdCache` | `Issue` | Individual issue lookup |
-| `filteredIssueCache` | `[]Issue` | Status/priority/label views |
-| `myIssueCache` | `[]Issue` | Assigned/created/active |
-| `userIssueCache` | `[]Issue` | Per-user issues |
-| `commentCache` | `[]Comment` | Issue comments |
-| `documentCache` | `[]Document` | Issue/project docs |
-| `projectIssueCache` | `[]Issue` | Issues per project |
-| `cycleIssueCache` | `[]Issue` | Issues per cycle |
-
-### Slow-Changing Data (600s TTL)
-
-| Cache | Type | Purpose |
-|-------|------|---------|
-| `stateCache` | `[]State` | Workflow states |
-| `labelCache` | `[]Label` | Issue labels |
-| `projectCache` | `[]Project` | Team projects |
-| `cycleCache` | `[]Cycle` | Team cycles |
-| `initiativeCache` | `[]Initiative` | Org initiatives |
-| `userCache` | `[]User` | Workspace users |
-
-## Cache Keys
-
-Keys are structured for efficient invalidation:
-
-```
-teams                           # All teams
-issues:TEAM_ID                  # All issues for team
-issue:ISSUE_ID                  # Single issue
-filtered:TEAM_ID:status:NAME    # Issues by status
-filtered:TEAM_ID:priority:LEVEL # Issues by priority
-filtered:TEAM_ID:label:NAME     # Issues by label
-filtered:TEAM_ID:assignee:ID    # Issues by assignee
-comments:ISSUE_ID               # Comments for issue
-documents:ISSUE_ID              # Documents for issue
-```
-
-## Invalidation Strategies
-
-### After Issue Edit
-
-```go
-func (lfs *LinearFS) InvalidateIssue(teamID, identifier string) {
-    // Internal caches
-    lfs.issueCache.Delete("issues:" + teamID)
-    lfs.issueByIdCache.Delete("issue:" + identifier)
-    lfs.filteredIssueCache.DeleteByPrefix("filtered:" + teamID)
-    lfs.myIssueCache.Delete("my:assigned")
-    lfs.myIssueCache.Delete("my:active")
-
-    // Kernel caches
-    lfs.InvalidateKernelInode(issueIno(issueID))
-}
-```
-
-### After Comment Create
-
-```go
-func (lfs *LinearFS) InvalidateComments(issueID string) {
-    lfs.commentCache.Delete("comments:" + issueID)
-    lfs.InvalidateKernelEntry(commentsNodeIno, "new.md")
-}
-```
-
-### Prefix-Based Bulk Invalidation
-
-When status changes, all filtered views for that team are stale:
-
-```go
-// Invalidate all filtered views for team
-lfs.filteredIssueCache.DeleteByPrefix("filtered:" + teamID)
-
-// This removes:
-// - filtered:ENG:status:Todo
-// - filtered:ENG:status:In Progress
-// - filtered:ENG:priority:high
-// - filtered:ENG:label:Bug
-// - ... all other filters
-```
-
-## Kernel Cache Control
-
-### Entry Cache
-
-Caches directory listings (`ls` results):
-
-```go
-// Invalidate directory entry
-lfs.server.EntryNotify(parentIno, childName)
-
-// Example: After creating comment
-lfs.server.EntryNotify(commentsNodeIno, "001-2025-01-15.md")
-```
-
-### Inode Cache
-
-Caches file contents and attributes:
-
-```go
-// Invalidate file content (full file)
-lfs.server.InodeNotify(ino, 0, -1)
-
-// Example: After editing issue
-lfs.server.InodeNotify(issueIno(issueID), 0, -1)
-```
-
-## Request Deduplication
-
-Prevents thundering herd on cache miss:
-
-```go
-type LinearFS struct {
-    sfGroup singleflight.Group
-}
-
-func (lfs *LinearFS) getTeamIssues(ctx context.Context, teamID string) ([]api.Issue, error) {
-    cacheKey := "issues:" + teamID
-
-    result, err, _ := lfs.sfGroup.Do(cacheKey, func() (interface{}, error) {
-        // Double-check cache after acquiring singleflight lock
-        if issues, ok := lfs.issueCache.Get(cacheKey); ok {
-            return issues, nil
-        }
-
-        // Only one request actually hits the API
-        issues, err := lfs.client.GetTeamIssues(ctx, teamID)
-        if err != nil {
-            return nil, err
-        }
-
-        lfs.issueCache.Set(cacheKey, issues)
-        return issues, nil
-    })
-
-    return result.([]api.Issue), err
+// Append to existing cache if populated
+if comments, ok := commentCache.Get(key); ok {
+    commentCache.Set(key, append(comments, *comment))
+} else {
+    lfs.InvalidateIssueComments(issueID)  // Force refetch
 }
 ```
 
-## Cache Warming
+### Document Create - `NewDocumentNode.Flush()`
 
-Caches are populated lazily on first access. No proactive warming.
+```go
+doc, err := client.CreateDocument(ctx, input)
 
-**Trade-offs:**
-- Pro: Fast startup, minimal API calls
-- Con: First access to each resource is slow
+// Append to existing cache by scope
+if docs, ok := documentCache.Get(key); ok {
+    documentCache.Set(key, append(docs, *doc))
+} else {
+    lfs.InvalidateIssueDocuments(issueID)  // Force refetch
+}
+```
+
+### Label Create - `NewLabelNode.Flush()`
+
+```go
+label, err := client.CreateLabel(ctx, teamID, input)
+
+if labels, ok := labelCache.Get(key); ok {
+    labelCache.Set(key, append(labels, *label))
+} else {
+    lfs.InvalidateTeamLabels(teamID)
+}
+```
+
+### Project/Initiative Update Create
+
+```go
+update, err := client.CreateProjectUpdate(ctx, projectID, body, health)
+
+if updates, ok := projectUpdateCache.Get(key); ok {
+    projectUpdateCache.Set(key, append(updates, *update))
+} else {
+    lfs.InvalidateProjectUpdates(projectID)
+}
+```
+
+---
+
+## Cache Invalidation Triggers
+
+### Issue Update - `IssueFileNode.Flush()`
+
+**Smart invalidation based on changed fields:**
+
+| Field Changed | Caches Invalidated |
+|---------------|-------------------|
+| `title`, `description` | None (in-place update only) |
+| `stateId` (status) | `filteredIssueCache` status keys, `myActiveCache` |
+| `priority` | `filteredIssueCache` priority keys |
+| `labelIds` / `removedLabelIds` | `filteredIssueCache` label keys |
+| `assigneeId` | `filteredIssueCache` assignee + unassigned keys, `userIssueCache` (old & new), `myIssueCache` |
+| `projectId` | `projectIssueCache` (old & new) |
+| `cycleId` | `cycleIssueCache` (old cycle) |
+
+**Always invalidated:**
+- `issueCache` (team issue list)
+- Kernel inode cache for the issue file
+
+**Preserved (NOT invalidated):**
+- `issueByIdCache` (updated in-place)
+- Unrelated filter types
+
+### Issue Create - `IssuesNode.Mkdir()`
+
+```
+Invalidated:
+├── issueCache["issues:{teamID}"]
+├── myIssueCache["my"]
+├── myCreatedCache["created"]
+├── myActiveCache["active"]
+├── filteredIssueCache (ALL filters for team)  ← NUCLEAR
+└── Kernel entry cache
+```
+
+### Issue Archive - `IssuesNode.Rmdir()`
+
+```
+Invalidated:
+├── issueCache (via ArchiveIssue)
+├── myIssueCache (via ArchiveIssue)
+├── userIssueCache (if assigned)
+├── issueByIdCache[identifier]
+├── filteredIssueCache (ALL filters)  ← NUCLEAR
+├── projectIssueCache (if in project)
+└── Kernel entry cache
+```
+
+### Comment Operations
+
+| Operation | Cache Action |
+|-----------|--------------|
+| Create | In-place append OR `InvalidateIssueComments()` |
+| Update | `InvalidateIssueComments()` |
+| Delete | `InvalidateIssueComments()` |
+
+### Document Operations
+
+| Operation | Cache Action |
+|-----------|--------------|
+| Create | In-place append OR invalidate by scope |
+| Update | Invalidate by scope (issue/team/project) |
+| Delete | Invalidate by scope |
+
+### Label Operations
+
+| Operation | Cache Action |
+|-----------|--------------|
+| Create | In-place append OR `InvalidateTeamLabels()` |
+| Update | `InvalidateTeamLabels()` |
+| Delete | `InvalidateTeamLabels()` |
+
+### Project Operations
+
+| Operation | Cache Action |
+|-----------|--------------|
+| Create | `InvalidateTeamProjects()` |
+| Update | `InvalidateTeamProjects()`, `initiativeCache` |
+| Archive | `InvalidateTeamProjects()` |
+
+---
+
+## Problematic Behaviors
+
+### 1. Nuclear Invalidation on Issue Create/Archive
+
+**Problem:** Creating or archiving a single issue invalidates ALL filtered caches.
+
+```go
+// In IssuesNode.Mkdir and Rmdir
+n.lfs.InvalidateFilteredIssues(n.team.ID)  // Clears ALL filters
+```
+
+**Impact:** After creating one issue, browsing any filter view requires fresh API calls.
+
+**Severity:** High for large teams with many filter views.
+
+### 2. No In-Place Update for Master Issue List
+
+**Problem:** `issueCache` is always invalidated, never updated in-place.
+
+```go
+// Always invalidates
+lfs.InvalidateTeamIssues(teamID)
+```
+
+**Impact:** After any issue edit, the entire team issue list is refetched on next access.
+
+**Severity:** High for teams with 1000+ issues.
+
+### 3. Filtered Cache Staleness After Master Refresh
+
+**Problem:** Client-side filtered results don't track their source.
+
+```
+Time 0: issueCache populated, filteredIssueCache["status:team:Todo"] derived
+Time 30s: issueCache TTL expires, refetched with updates
+Time 45s: filteredIssueCache["status:team:Todo"] still has old data (TTL not expired)
+```
+
+**Impact:** Filtered views may show stale data for up to TTL seconds after master is refreshed.
+
+**Severity:** Medium - causes temporary inconsistency.
+
+### 4. Append-Only Works If Cache Exists
+
+**Problem:** In-place append only works if cache was previously accessed.
+
+```go
+if comments, ok := commentCache.Get(key); ok {
+    commentCache.Set(key, append(comments, *comment))
+} else {
+    // Cache was never populated - new comment not cached
+    lfs.InvalidateIssueComments(issueID)
+}
+```
+
+**Impact:** Creating a comment when comments weren't previously listed doesn't populate cache.
+
+**Severity:** Low - just means first subsequent access fetches from API.
+
+### 5. Cross-Cache Inconsistency Window
+
+**Problem:** Same issue exists in multiple caches with potentially different states.
+
+```
+After updating ENG-123 status from "Todo" to "Done":
+
+issueByIdCache["ENG-123"]           → Issue{status: "Done"}  ✓ Updated
+issueCache["issues:team1"]          → Invalidated, will refetch
+filteredIssueCache["status:...:Todo"] → Invalidated  ✓
+filteredIssueCache["label:...:Bug"]   → Still contains old ENG-123 data  ✗
+```
+
+**Impact:** Label filter might show issue with old status until TTL expires.
+
+**Severity:** Medium - data is stale but not incorrect for the filter criteria.
+
+### 6. TTL-Based Expiry Without Refresh
+
+**Problem:** Hot caches expire at fixed TTL regardless of access frequency.
+
+**Impact:** Frequently accessed data expires and must be refetched.
+
+**Severity:** Medium - causes periodic latency spikes.
+
+### 7. Cold Start Performance
+
+**Problem:** No cache persistence across restarts.
+
+```
+Restart → All caches empty → First access to each resource hits API
+```
+
+**Impact:** Poor UX after restart, especially for large workspaces.
+
+**Severity:** High for large teams.
+
+---
+
+## Kernel Cache Layer
+
+FUSE maintains kernel-level caches (TTL: 30s default):
+
+| Cache Type | Caches | Invalidation Method |
+|------------|--------|---------------------|
+| Entry cache | Directory listings | `server.EntryNotify(parentIno, name)` |
+| Attribute cache | File metadata (size, mtime) | `server.InodeNotify(ino, 0, 0)` |
+| Page cache | File contents | `server.InodeNotify(ino, 0, -1)` |
+
+After writes, LinearFS explicitly invalidates kernel caches.
+
+---
+
+## Cache Flow Diagrams
+
+### Read Flow
+
+```
+cat /teams/ENG/issues/ENG-123/issue.md
+     │
+     ▼
+issueByIdCache.Get("ENG-123")
+     │
+     ├─ HIT → Return cached issue → Generate markdown
+     │
+     └─ MISS
+          │
+          ▼
+     issueCache.Get("issues:teamID")
+          │
+          ├─ HIT → Find issue in list → Cache in issueByIdCache → Return
+          │
+          └─ MISS
+               │
+               ▼
+          API: GetIssue(id)
+               │
+               ▼
+          Cache in issueByIdCache → Return
+```
+
+### Write Flow (Issue Update)
+
+```
+echo "..." > /teams/ENG/issues/ENG-123/issue.md
+     │
+     ▼
+IssueFileNode.Write() → Buffer content
+     │
+     ▼
+IssueFileNode.Flush()
+     │
+     ├─ Parse markdown, detect changes
+     │
+     ▼
+API: UpdateIssue(id, updates) → Returns updated issue
+     │
+     ├─ IN-PLACE: issueByIdCache.Set("ENG-123", updatedIssue)
+     │
+     ├─ INVALIDATE based on changed fields:
+     │   ├─ status changed? → filteredIssueCache.DeleteByPrefix("status:team:")
+     │   ├─ priority changed? → filteredIssueCache.DeleteByPrefix("priority:team:")
+     │   ├─ labels changed? → filteredIssueCache.DeleteByPrefix("label:team:")
+     │   └─ assignee changed? → filteredIssueCache.DeleteByPrefix("assignee:team:")
+     │                          userIssueCache.Delete(oldAssignee)
+     │                          userIssueCache.Delete(newAssignee)
+     │
+     ├─ ALWAYS: issueCache.Delete("issues:teamID")
+     │
+     └─ KERNEL: InodeNotify(issueIno)
+```
+
+### Filtered View Flow
+
+```
+ls /teams/ENG/by/status/Todo/
+     │
+     ▼
+filteredIssueCache.Get("status:team:Todo")
+     │
+     ├─ HIT → Return cached list
+     │
+     └─ MISS
+          │
+          ▼
+     issueCache.Get("issues:teamID")  (master cache)
+          │
+          ├─ HIT → Client-side filter → Cache result → Return
+          │
+          └─ MISS → API: GetTeamIssuesByStatus() → Cache result → Return
+```
+
+---
 
 ## Configuration
 
-In `~/.config/linearfs/config.yaml`:
-
 ```yaml
+# ~/.config/linearfs/config.yaml
 cache:
-  ttl: 60s          # Default TTL for most caches
-  max_entries: 10000 # Maximum entries per cache
+  ttl: 60s           # Default TTL (states/labels/users use 10x)
+  max_entries: 10000 # Per-cache limit
 ```
 
-Or via code:
+---
 
-```go
-cfg := config.Load()
-lfs := fs.NewLinearFS(client, cfg.Cache.TTL, cfg.Cache.MaxEntries)
-```
+## Summary: What Happens on Each Operation
 
-## Debugging
-
-Enable cache debugging:
-
-```bash
-LINEARFS_DEBUG_CACHE=1 linearfs mount /mnt/linear
-```
-
-Shows:
-- Cache hits/misses
-- Evictions
-- Invalidation events
-
-## Best Practices
-
-1. **Don't rely on instant updates** - Cache TTL means external changes take up to 60s to appear
-2. **Writes invalidate immediately** - Changes you make are visible instantly
-3. **Use filtered views** - `/by/status/Todo/` is more efficient than grepping all issues
-4. **Check states.md/labels.md** - Before setting status/labels to avoid validation errors
+| Operation | In-Place Update | Caches Invalidated |
+|-----------|-----------------|-------------------|
+| Read issue | - | - |
+| Edit issue (title only) | `issueByIdCache` | `issueCache` |
+| Edit issue (status) | `issueByIdCache` | `issueCache`, status filters, `myActiveCache` |
+| Edit issue (assignee) | `issueByIdCache` | `issueCache`, assignee filters, `userIssueCache` (2), `myIssueCache` |
+| Create issue | - | `issueCache`, `myIssueCache`, `myCreatedCache`, ALL filters |
+| Archive issue | - | `issueCache`, `myIssueCache`, `issueByIdCache`, `userIssueCache`, ALL filters |
+| Create comment | Append if cached | `commentCache` (if not cached) |
+| Update comment | - | `commentCache` |
+| Delete comment | - | `commentCache` |
+| Create document | Append if cached | `documentCache` (if not cached) |
+| Create label | Append if cached | `labelCache` (if not cached) |
+| Update project | - | `projectCache`, `initiativeCache` |
