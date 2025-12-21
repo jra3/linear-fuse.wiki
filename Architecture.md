@@ -225,15 +225,4 @@ After writes, both caches must be invalidated:
 - Writing creates new item in Linear
 - Content is consumed, not stored
 
-## Source Files
 
-| Path | Lines | Purpose |
-|------|-------|---------|
-| `cmd/linearfs/main.go` | 16 | Entry point |
-| `internal/cmd/mount.go` | 77 | Mount command |
-| `internal/fs/linearfs.go` | 1,310 | Core FS + caching |
-| `internal/fs/issues.go` | ~600 | Issue nodes |
-| `internal/api/client.go` | 1,388 | API client |
-| `internal/api/queries.go` | ~500 | GraphQL queries |
-| `internal/cache/cache.go` | 144 | TTL cache |
-| `internal/marshal/issue.go` | ~300 | Markdown conversion |
