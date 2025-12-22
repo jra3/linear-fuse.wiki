@@ -1,35 +1,58 @@
 # Architecture Overview
 
-LinearFS bridges Linux filesystems and Linear's GraphQL API, presenting issues as editable markdown files.
+LinearFS is a FUSE filesystem that exposes Linear.app as editable markdown files, using SQLite as a persistent cache with background sync.
 
 ## System Diagram
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         User Space                              │
-│  ┌──────────┐    ┌──────────────────────────────────────────┐   │
-│  │  Shell   │    │              LinearFS                    │   │
-│  │  Editor  │    │  ┌────────┐  ┌───────┐  ┌────────────┐   │   │
-│  │  Tools   │───▶│  │  FUSE  │──│ Cache │──│ API Client │   │   │
-│  └──────────┘    │  │ Nodes  │  │ Layer │  │            │   │   │
-│                  │  └────────┘  └───────┘  └─────┬──────┘   │   │
-│                  └───────────────────────────────┼──────────┘   │
-└──────────────────────────────────────────────────┼──────────────┘
-                                                   │ HTTPS
-┌──────────────────────────────────────────────────┼──────────────┐
-│                      Internet                    │              │
-│                                                  ▼              │
-│                            ┌─────────────────────────┐          │
-│                            │   Linear GraphQL API    │          │
-│                            └─────────────────────────┘          │
-└─────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────┐
+│                           User Space                                 │
+│                                                                      │
+│  ┌──────────┐     ┌─────────────────────────────────────────────┐   │
+│  │  Shell   │     │                  LinearFS                    │   │
+│  │  Editor  │────▶│                                              │   │
+│  │  Tools   │     │  ┌────────────┐   ┌────────────────────┐    │   │
+│  └──────────┘     │  │   FUSE     │   │    Repository      │    │   │
+│                   │  │   Nodes    │──▶│    (repo.go)       │    │   │
+│                   │  └────────────┘   └─────────┬──────────┘    │   │
+│                   │                             │               │   │
+│                   │        ┌────────────────────┼───────────┐   │   │
+│                   │        │                    ▼           │   │   │
+│                   │        │  ┌─────────────────────────┐   │   │   │
+│                   │        │  │        SQLite           │   │   │   │
+│                   │        │  │      (cache.db)         │   │   │   │
+│                   │        │  └─────────────────────────┘   │   │   │
+│                   │        │                    ▲           │   │   │
+│                   │        │  ┌─────────────────┴───────┐   │   │   │
+│                   │        │  │     Sync Worker         │   │   │   │
+│                   │        │  │  (background goroutine) │   │   │   │
+│                   │        │  └─────────────────────────┘   │   │   │
+│                   │        │         Data Layer             │   │   │
+│                   │        └────────────────────────────────┘   │   │
+│                   │                      │                      │   │
+│                   │  ┌───────────────────┼──────────────────┐   │   │
+│                   │  │   API Client      │ (mutations only) │   │   │
+│                   │  └───────────────────┼──────────────────┘   │   │
+│                   └──────────────────────┼──────────────────────┘   │
+└──────────────────────────────────────────┼──────────────────────────┘
+                                           │ HTTPS/GraphQL
+                                           ▼
+                              ┌─────────────────────────┐
+                              │   Linear GraphQL API    │
+                              └─────────────────────────┘
 ```
+
+## Data Flow Summary
+
+- **Reads**: FUSE Nodes → Repository → SQLite (instant, local)
+- **Writes**: FUSE Nodes → API Client → Linear API → Sync Worker → SQLite
+- **Background Sync**: Sync Worker polls Linear API every 2 minutes, updates SQLite
 
 ## Components
 
 ### 1. Entry Point (`cmd/linearfs/`)
 
-Minimal CLI using Cobra framework:
+CLI using Cobra framework:
 - `linearfs mount /path` - Mount filesystem
 - `linearfs version` - Show version
 
@@ -38,12 +61,12 @@ Minimal CLI using Cobra framework:
 Implements the virtual filesystem using go-fuse/v2.
 
 **Core struct:** `LinearFS` in `linearfs.go`
-- Holds API client reference
-- Manages 20+ specialized caches
-- Provides cache invalidation methods
-- Handles kernel cache notifications
+- Holds Repository reference for data access
+- Holds API Client reference for mutations
+- Manages kernel cache invalidation
+- Starts/stops sync worker
 
-**Node Types (16 implementations):**
+**Node Types:**
 
 | Node | File | Purpose |
 |------|------|---------|
@@ -56,93 +79,84 @@ Implements the virtual filesystem using go-fuse/v2.
 | `CommentsNode` | comments.go | Comments directory |
 | `CommentNode` | comments.go | Single comment |
 | `NewCommentNode` | comments.go | Write-only trigger |
-| `DocsNode` | docs.go | Documents directory |
-| `DocumentFileNode` | docs.go | Single document |
+| `DocsNode` | documents.go | Documents directory |
+| `DocumentFileNode` | documents.go | Single document |
 | `LabelsNode` | labels.go | Labels directory |
 | `ProjectsNode` | projects.go | Projects listing |
 | `CyclesNode` | cycles.go | Cycles/sprints |
 | `InitiativesNode` | initiatives.go | Initiatives |
-| `FilteredIssuesNode` | by.go | Filtered views |
+| `FilteredIssuesNode` | filter.go | Filtered views (by/) |
+| `SearchNode` | search.go | Full-text search |
 
-### 3. API Client (`internal/api/`)
+### 3. Repository Layer (`internal/repo/`)
+
+Abstracts data access with ~50 methods.
+
+**Interface:** `Repository` in `repo.go`
+```go
+type Repository interface {
+    GetTeams(ctx) ([]api.Team, error)
+    GetTeamIssues(ctx, teamID) ([]api.Issue, error)
+    GetIssueByIdentifier(ctx, identifier) (*api.Issue, error)
+    // ... ~50 more methods
+}
+```
+
+**Implementations:**
+- `SQLiteRepository` (`sqlite.go`) - Production, reads from SQLite
+- `MockRepository` (`mock.go`) - Testing, in-memory data
+
+The SQLite repository also holds an API client for on-demand fetching of data not yet synced (e.g., comments, documents).
+
+### 4. Database Layer (`internal/db/`)
+
+SQLite storage with sqlc-generated queries.
+
+**Files:**
+- `schema.sql` - Table definitions (issues, teams, users, etc.)
+- `queries.sql` - CRUD queries for sqlc
+- `store.go` - Database connection and helpers
+- `convert.go` - API types ↔ DB types conversion
+
+**Key tables:** issues, teams, users, states, labels, cycles, projects, comments, documents, initiatives
+
+**Features:**
+- FTS5 full-text search on issues
+- WAL mode for concurrent access
+- Proper timestamp formatting via `_time_format=sqlite`
+
+### 5. Sync Worker (`internal/sync/`)
+
+Background goroutine that keeps SQLite in sync with Linear.
+
+**Behavior:**
+- Runs every 2 minutes
+- Fetches all teams, users, initiatives
+- For each team: fetches issues, states, labels, cycles, projects
+- Uses `updatedAt` filter for incremental sync after first run
+- Logs sync progress to stderr
+
+### 6. API Client (`internal/api/`)
 
 GraphQL client for Linear API.
 
 **Files:**
-- `client.go` - HTTP client with rate limiting (2 req/sec, burst 50)
+- `client.go` - HTTP client with rate limiting
 - `types.go` - Data structures mirroring Linear schema
 - `queries.go` - GraphQL queries with fragments
 
-**Key features:**
-- Automatic pagination for large result sets
-- Rate limiting respects Linear's 1,500 req/hour limit
-- Configurable endpoint for testing
+**Usage:**
+- Sync worker uses it for bulk reads
+- FUSE nodes use it directly for mutations (create, update, delete)
+- Repository uses it for on-demand fetching
 
-### 4. Cache Layer (`internal/cache/`)
-
-Generic TTL cache with eviction.
-
-**Features:**
-- Type-safe generic `Cache[T]`
-- Configurable TTL (default 60s)
-- Max entries limit with LRU-like eviction
-- Prefix-based bulk deletion
-- Background cleanup goroutine
-
-**Caches in LinearFS:**
-
-| Cache | TTL | Purpose |
-|-------|-----|---------|
-| `teamCache` | 60s | Team list |
-| `issueCache` | 60s | Team issues |
-| `issueByIdCache` | 60s | Individual issues |
-| `filteredIssueCache` | 60s | Status/priority/label views |
-| `stateCache` | 600s | Workflow states (rarely change) |
-| `labelCache` | 600s | Labels (rarely change) |
-| `commentCache` | 60s | Issue comments |
-| `documentCache` | 60s | Documents |
-
-### 5. Marshal Layer (`internal/marshal/`)
+### 7. Marshal Layer (`internal/marshal/`)
 
 Converts between markdown and API types.
 
 **Functions:**
 - `IssueToMarkdown()` - API Issue → markdown with YAML frontmatter
 - `MarkdownToIssueUpdate()` - Edited markdown → change map
-- `Parse()` / `Render()` - Generic frontmatter handling
-
-**Issue frontmatter format:**
-```yaml
----
-identifier: ENG-123      # read-only
-title: "Fix bug"         # editable
-status: "In Progress"    # editable (resolves to state ID)
-assignee: "user@example" # editable (resolves to user ID)
-priority: high           # editable: none/low/medium/high/urgent
-labels:                  # editable (resolves to label IDs)
-  - Bug
-  - Backend
-due: "2025-01-15"        # editable
-estimate: 3              # editable
----
-Description here
-```
-
-### 6. Config (`internal/config/`)
-
-Configuration loading from file or environment.
-
-**Sources (priority order):**
-1. `LINEAR_API_KEY` environment variable
-2. `~/.config/linearfs/config.yaml`
-
-**Options:**
-```yaml
-api_key: "lin_api_xxxxx"
-cache:
-  ttl: 60s
-  max_entries: 10000
-```
 
 ## Directory Structure
 
@@ -165,7 +179,8 @@ cache:
 │   │   ├── status/{name}/       # Issues by status
 │   │   ├── priority/{level}/    # Issues by priority
 │   │   ├── assignee/{email}/    # Issues by assignee
-│   │   └── label/{name}/        # Issues by label
+│   │   ├── label/{name}/        # Issues by label
+│   │   └── unassigned/          # Unassigned issues
 │   ├── projects/{slug}/
 │   │   ├── project.md           # Project info (read/write)
 │   │   ├── docs/                # Project documents
@@ -175,34 +190,37 @@ cache:
 ├── my/
 │   ├── assigned/                # My assigned issues
 │   ├── created/                 # My created issues
-│   └── active/                  # My active (non-completed) issues
-└── initiatives/{slug}/
-    ├── initiative.md            # Initiative info
-    ├── projects/                # Linked projects
-    └── updates/                 # Status updates
+│   └── active/                  # My active issues
+├── initiatives/{slug}/
+│   ├── initiative.md            # Initiative info
+│   ├── projects/                # Linked projects
+│   └── updates/                 # Status updates
+└── search/{query}/              # Full-text search results
 ```
 
 ## Key Design Patterns
 
-### Singleflight Deduplication
+### SQLite as Source of Truth
 
-Prevents thundering herd when multiple requests hit the same cache miss:
+All reads go through SQLite. The sync worker keeps it fresh. This provides:
+- Instant reads (no API latency)
+- Offline capability (within sync interval)
+- Consistent data across views
+- Full-text search via FTS5
 
+### Repository Pattern
+
+Decouples FUSE nodes from data storage:
 ```go
-result, err, _ := lfs.sfGroup.Do(cacheKey, func() (interface{}, error) {
-    if cached, ok := lfs.cache.Get(cacheKey); ok {
-        return cached, nil  // Double-check after lock
-    }
-    data, err := lfs.client.Fetch(ctx)
-    lfs.cache.Set(cacheKey, data)
-    return data, nil
-})
+// FUSE node doesn't know about SQLite
+issues, err := lfs.repo.GetTeamIssues(ctx, teamID)
 ```
+
+Enables easy testing with mock repository.
 
 ### Stable Inode Generation
 
-FNV-1a hash of entity IDs ensures consistent inodes across cache cycles:
-
+FNV-1a hash of entity IDs ensures consistent inodes:
 ```go
 func issueIno(issueID string) uint64 {
     h := fnv.New64a()
@@ -211,12 +229,14 @@ func issueIno(issueID string) uint64 {
 }
 ```
 
-### Two-Tier Cache Invalidation
+### Write-Through to API
 
-After writes, both caches must be invalidated:
-
-1. **Internal caches:** `lfs.issueCache.Delete(key)`
-2. **Kernel caches:** `lfs.server.InodeNotify(ino, 0, -1)`
+Writes go directly to Linear API, not SQLite:
+1. User edits file
+2. FUSE node calls API client
+3. API returns success
+4. Sync worker eventually updates SQLite
+5. Kernel cache invalidated for immediate re-read
 
 ### Write-Only Triggers
 
@@ -225,4 +245,11 @@ After writes, both caches must be invalidated:
 - Writing creates new item in Linear
 - Content is consumed, not stored
 
+## Configuration
 
+API key via `LINEAR_API_KEY` env var or `~/.config/linearfs/config.yaml`:
+```yaml
+api_key: "lin_api_xxxxx"
+```
+
+Database stored at `~/Library/Application Support/linearfs/cache.db` (macOS) or `~/.config/linearfs/cache.db` (Linux).

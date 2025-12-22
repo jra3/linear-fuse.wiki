@@ -7,7 +7,7 @@ How reads and writes flow through LinearFS.
 When you `cat /mnt/linear/teams/ENG/issues/ENG-123/issue.md`:
 
 ```
-1. Shell/Tool
+1. Shell/Editor
    │
    ▼
 2. Kernel VFS
@@ -16,44 +16,29 @@ When you `cat /mnt/linear/teams/ENG/issues/ENG-123/issue.md`:
 3. FUSE Server (userspace)
    │  Dispatches to IssueFileNode
    ▼
-4. IssueFileNode.Open() + Read()
+4. IssueFileNode.Read()
    │
    ▼
-5. Cache Lookup
-   │  lfs.issueByIdCache.Get("ENG-123")
-   │
-   ├─▶ HIT: Return cached issue
-   │
-   └─▶ MISS: Continue to API
-       │
-       ▼
-6. Singleflight Deduplication
-   │  Prevents duplicate concurrent requests
+5. Repository.GetIssueByIdentifier()
+   │  lfs.repo.GetIssueByIdentifier(ctx, "ENG-123")
    │
    ▼
-7. API Client
-   │  client.GetIssue(ctx, issueID)
-   │  Rate-limited HTTP POST
+6. SQLite Query
+   │  SELECT * FROM issues WHERE identifier = ?
+   │  Instant local lookup
    │
    ▼
-8. Linear GraphQL API
-   │  Returns JSON response
+7. Marshal to Markdown
+   │  marshal.IssueToMarkdown(issue)
    │
    ▼
-9. Parse + Cache
-   │  Store in issueByIdCache
+8. Return to Kernel
    │
    ▼
-10. Marshal to Markdown
-    │  IssueToMarkdown(issue)
-    │
-    ▼
-11. Return to Kernel
-    │  File contents
-    │
-    ▼
-12. User sees markdown
+9. User sees markdown
 ```
+
+**Key point:** No API calls on reads. All data comes from SQLite.
 
 ## Write Flow
 
@@ -86,40 +71,34 @@ When you edit `issue.md` and save:
    │
    ▼
 7. Resolve References
-   │  status name → state ID
-   │  assignee email → user ID
-   │  label names → label IDs
+   │  status name → state ID (from SQLite)
+   │  assignee email → user ID (from SQLite)
+   │  label names → label IDs (from SQLite)
    │
    ▼
-8. Validate
-   │  Check status exists in states.md
-   │  Check labels exist in labels.md
-   │  Return EINVAL if invalid
-   │
-   ▼
-9. API Update
+8. API Mutation
    │  client.UpdateIssue(issueID, updates)
+   │  Direct call to Linear API
    │
    ▼
-10. Linear API
-    │  Mutation executed
+9. Linear API
+   │  Mutation executed, returns updated issue
+   │
+   ▼
+10. Kernel Cache Invalidation
+    │  server.InodeNotify(ino, 0, -1)
+    │  Forces re-read on next access
     │
     ▼
-11. Cache Invalidation
-    │  ├── Internal: issueCache.Delete()
-    │  │             filteredIssueCache.DeleteByPrefix()
-    │  │             issueByIdCache.Delete()
-    │  │
-    │  └── Kernel:  server.InodeNotify(ino)
-    │               server.EntryNotify(parent, name)
-    │
-    ▼
-12. Success
+11. Success
     │  Flush returns nil error
     │
     ▼
-13. Next read fetches fresh data
+12. Background: Sync worker updates SQLite
+    │  Next sync cycle picks up changes
 ```
+
+**Key point:** Writes go directly to API. SQLite is updated by sync worker.
 
 ## Comment Creation Flow
 
@@ -144,17 +123,12 @@ Writing to `new.md` (write-only trigger):
    │  Returns new comment with ID
    │
    ▼
-6. Cache Update
-   │  Append to commentCache (if cached)
-   │  Or invalidate for fresh fetch
+6. Kernel Cache Invalidation
+   │  Parent directory entry invalidated
    │
    ▼
-7. Kernel Cache Invalidation
-   │  Parent directory re-read
-   │
-   ▼
-8. New file appears
-   │  001-2025-01-15.md
+7. New file appears on next ls
+   │  Sync worker fetches and caches
 ```
 
 ## Filtered View Flow
@@ -168,75 +142,104 @@ Reading `/mnt/linear/teams/ENG/by/status/Todo/`:
 2. FilteredIssuesNode.Readdir()
    │
    ▼
-3. Cache Lookup
-   │  Key: "filtered:ENG:status:Todo"
+3. Repository.GetTeamIssuesByStateName()
    │
-   ├─▶ HIT: Return cached list
+   ▼
+4. SQLite Query
+   │  SELECT * FROM issues
+   │  WHERE team_id = ? AND state_name = ?
+   │  Indexed lookup, instant
    │
-   └─▶ MISS: Server-side filter
+   ▼
+5. Return as symlinks
+   │  ENG-123 -> ../../issues/ENG-123
+```
+
+**Key point:** Filters use SQLite indexes, no API calls.
+
+## Search Flow
+
+Reading `/mnt/linear/teams/ENG/search/login%20bug/`:
+
+```
+1. ls /teams/ENG/search/login%20bug/
+   │
+   ▼
+2. SearchResultsNode.Readdir()
+   │
+   ▼
+3. Repository.SearchTeamIssues()
+   │
+   ▼
+4. SQLite FTS5 Query
+   │  SELECT * FROM issues
+   │  JOIN issues_fts ON ...
+   │  WHERE issues_fts MATCH 'login bug'
+   │  Full-text search, instant
+   │
+   ▼
+5. Return as symlinks
+```
+
+## Background Sync Flow
+
+The sync worker runs continuously:
+
+```
+Every 2 minutes:
+   │
+   ▼
+1. Fetch teams, users, initiatives
+   │  API calls, upsert to SQLite
+   │
+   ▼
+2. For each team:
+   │
+   ├─▶ Fetch states, labels
+   │   Upsert to SQLite
+   │
+   ├─▶ Fetch cycles, projects
+   │   Upsert to SQLite
+   │
+   └─▶ Fetch issues (paginated)
+       │  Uses updatedAt filter for incremental sync
+       │  100 issues per page
        │
        ▼
-4. API Query
-   │  client.GetTeamIssuesByStatus(teamID, "Todo")
-   │  GraphQL filter: state.name == "Todo"
-   │
-   ▼
-5. Linear API
-   │  Returns only matching issues
-   │
-   ▼
-6. Cache + Return
-   │  Store in filteredIssueCache
-   │  Return as symlinks to issue directories
+       Upsert to SQLite
+       │  FTS5 triggers update search index
 ```
 
-## Cache Invalidation Matrix
-
-What gets invalidated after each operation:
-
-| Operation | Caches Invalidated |
-|-----------|-------------------|
-| Edit issue.md | issueCache, issueByIdCache, filteredIssueCache (all filters) |
-| Create comment | commentCache for that issue |
-| Create issue (mkdir) | issueCache for team |
-| Archive issue (rmdir) | issueCache, issueByIdCache, all filtered caches |
-| Edit project.md | projectCache |
-| Create document | documentCache for parent |
-
-## Request Deduplication
-
-Singleflight prevents duplicate API calls:
-
-```
-Time    Thread 1              Thread 2              API Calls
-────────────────────────────────────────────────────────────────
-0ms     cache miss            cache miss
-1ms     acquire sfGroup       wait...
-2ms     fetch from API        wait...               1 request
-3ms     ...                   wait...
-4ms     cache.Set()           wait...
-5ms     return data           receive same data
-```
-
-Without singleflight, both threads would make separate API calls.
+**First sync:** Full fetch of all data (~30s for large workspaces)
+**Subsequent syncs:** Incremental, only changed issues (~2-5s)
 
 ## Kernel Cache Behavior
 
-FUSE uses kernel caching for performance:
+FUSE maintains kernel-level caches:
 
-**Entry Cache (directory listings):**
-- TTL: 30 seconds (default)
-- `ls` results cached in kernel
-- Invalidated via `EntryNotify()`
-
-**Attribute Cache (file metadata):**
-- TTL: 30 seconds (default)
-- File size, mtime cached
-- Invalidated via `InodeNotify()`
-
-**Page Cache (file contents):**
-- Cached until invalidated
-- `cat` results cached
-- Invalidated via `InodeNotify(ino, 0, -1)`
+| Cache Type | Purpose | Invalidation |
+|------------|---------|--------------|
+| Entry cache | Directory listings | `server.EntryNotify(parent, name)` |
+| Attribute cache | File metadata | `server.InodeNotify(ino, 0, 0)` |
+| Page cache | File contents | `server.InodeNotify(ino, 0, -1)` |
 
 After writes, LinearFS explicitly invalidates kernel caches to ensure fresh data on next read.
+
+## Data Freshness
+
+| Scenario | Freshness |
+|----------|-----------|
+| After your own edit | Immediate (kernel cache invalidated) |
+| After teammate's edit | Up to 2 minutes (next sync cycle) |
+| After restart | Immediate (SQLite persists) |
+| Comments/documents | Fetched on-demand from API |
+
+## On-Demand Fetching
+
+Some data is fetched on-demand rather than synced:
+
+- **Comments**: Fetched when you first access an issue's comments/
+- **Documents**: Fetched when you first access docs/
+- **Project updates**: Fetched when you access updates/
+
+These are cached in SQLite after first access and refreshed by the sync worker.

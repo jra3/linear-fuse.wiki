@@ -1,14 +1,33 @@
 # LinearFS Wiki
 
-LinearFS is a FUSE filesystem that exposes Linear.app issues as markdown files. Edit frontmatter to update Linear.
+LinearFS is a FUSE filesystem that exposes Linear.app as editable markdown files. Uses SQLite for persistent caching with background sync.
 
 ## Documentation
 
-- [[Architecture]] - System design and component overview
-- [[Data Flow]] - How reads and writes work
-- [[Caching]] - Cache strategy and invalidation
+- [[Architecture]] - System design, components, and directory structure
+- [[Data Flow]] - How reads and writes work through the system
+- [[Caching]] - SQLite cache, sync worker, and kernel caches
 
-## Quick Links
+## Quick Start
 
-- [README](https://github.com/jra3/linear-fuse#readme) - Getting started
+```bash
+# Set API key
+export LINEAR_API_KEY="lin_api_xxxxx"
+
+# Mount
+linearfs mount ~/mnt/linear
+
+# Browse issues
+ls ~/mnt/linear/teams/ENG/issues/
+
+# Edit an issue
+vim ~/mnt/linear/teams/ENG/issues/ENG-123/issue.md
+
+# Search
+ls ~/mnt/linear/teams/ENG/search/login%20bug/
+```
+
+## Links
+
+- [README](https://github.com/jra3/linear-fuse#readme) - Installation and setup
 - [Issues](https://github.com/jra3/linear-fuse/issues) - Bug reports and feature requests
