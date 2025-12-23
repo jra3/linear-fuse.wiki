@@ -15,20 +15,22 @@ Write tests validate the full write path:
 
 ### Filesystem-First Verification
 
-Write tests should verify changes through the filesystem and SQLite, **not** by calling the Linear API directly. This approach:
+Write tests verify changes in order: filesystem first, then SQLite, then API. This approach:
 
-1. **Tests the actual user experience** - Users interact via filesystem, so tests should too
-2. **Validates the full stack** - From FUSE handler through SQLite cache
+1. **Tests the actual user experience** - Users interact via filesystem, so verify that first
+2. **Validates the full stack** - From FUSE handler through SQLite cache to API
 3. **Catches cache inconsistencies** - Ensures filesystem and database stay in sync
-4. **Avoids rate limiting** - API verification adds unnecessary API calls
+4. **Confirms API mutations** - Final API check catches bugs where SQLite was updated but API wasn't called
 
 ### The Three-Layer Verification
 
-For each write operation, verify:
+For each write operation, verify in this order:
 
 1. **Filesystem displays correct state** - Re-read the file and check frontmatter
 2. **SQLite contains correct state** - Query database directly
-3. (Optional) **API reflects change** - Only for debugging; not routine verification
+3. **API reflects change** - Fetch from Linear API as final confirmation
+
+The first two verifications catch cache/filesystem bugs quickly. The final API verification ensures we actually called the API (not just updated SQLite optimistically). This defense-in-depth approach catches bugs at every layer.
 
 ## Writing New Tests
 
@@ -84,6 +86,15 @@ func TestEditSomeField(t *testing.T) {
     if sqliteIssue.Field != expectedValue {
         t.Errorf("SQLite mismatch: expected %q, got %q", expectedValue, sqliteIssue.Field)
     }
+
+    // 9. Final verification: confirm API was actually called
+    apiIssue, err := getIssueFromAPI(issue.ID)
+    if err != nil {
+        t.Fatalf("Failed to get issue from API: %v", err)
+    }
+    if apiIssue.Field != expectedValue {
+        t.Errorf("API mismatch: expected %q, got %q", expectedValue, apiIssue.Field)
+    }
 }
 ```
 
@@ -116,8 +127,9 @@ fsIssue, err := getIssueFromFilesystem(identifier)
 sqliteIssue, err := getIssueFromSQLite(issueID)
 // Returns: *api.Issue with all fields
 
-// (DEPRECATED) Read issue from API - avoid in new tests
-apiIssue, err := getTestIssue(issueID)
+// Read issue from API (use as final verification step)
+apiIssue, err := getIssueFromAPI(issueID)
+// Returns: *api.Issue fetched directly from Linear API
 ```
 
 #### Path Builders
@@ -194,26 +206,33 @@ go test -v -run '^TestEdit' ./internal/integration/...
 ### DO
 
 - Create test issues with `[TEST]` prefix via filesystem `mkdir`
-- Verify writes through filesystem re-reads
-- Verify SQLite state matches filesystem
+- Verify writes through filesystem re-reads first
+- Verify SQLite state matches filesystem second
+- Verify API state as final confirmation (catches optimistic update bugs)
 - Use `skipIfNoWriteTests(t)` at test start
 - Use `waitForCacheExpiry()` only after `createTestIssue`, not after writes
 - Clean up with `defer cleanup()` even though Linear has no hard delete
 
 ### DON'T
 
-- Call Linear API directly for verification (use filesystem/SQLite)
+- Skip any of the three verification layers
 - Use `time.Sleep` for synchronization (writes are synchronous)
 - Create issues via API client (use filesystem mkdir)
-- Skip SQLite verification (it catches cache bugs)
+- Verify API before filesystem/SQLite (order matters for debugging)
 - Assume previous test state (each test should be independent)
 
-### Why No API Verification?
+### Why Three-Layer Verification?
 
-1. **Rate limiting** - API calls consume quota; tests may run many times
-2. **Latency** - API calls add network round-trips
-3. **Wrong abstraction** - Users don't verify via API; tests shouldn't either
-4. **False confidence** - API success doesn't mean filesystem/cache is correct
+Each layer catches different bugs:
+
+1. **Filesystem** - Catches FUSE handler bugs, marshaling errors, kernel cache issues
+2. **SQLite** - Catches upsert bugs, ensures immediate visibility works
+3. **API** - Catches optimistic update bugs where SQLite is updated but API wasn't called
+
+API verification is done last because:
+- Filesystem/SQLite checks are fast and catch most bugs
+- If filesystem and SQLite are wrong, no point checking API
+- API check confirms the mutation actually reached Linear
 
 ## Test Categories
 
@@ -264,13 +283,15 @@ IssuesNode.Mkdir
            ↓
 api.Client.CreateIssue (Linear API)
            ↓
-UpsertIssue (SQLite) ← This makes it immediately visible
+UpsertIssue (SQLite) ← Makes it immediately visible
            ↓
 Test reads issue.md
            ↓
 getIssueFromFilesystem → Verifies filesystem
            ↓
 getIssueFromSQLite → Verifies database
+           ↓
+getIssueFromAPI → Confirms API was called
 ```
 
 For write operations:
@@ -290,4 +311,6 @@ UpsertIssue (SQLite) ← Makes change immediately visible
 Test re-reads issue.md → Verifies filesystem
            ↓
 getIssueFromSQLite → Verifies database
+           ↓
+getIssueFromAPI → Confirms API was called
 ```
