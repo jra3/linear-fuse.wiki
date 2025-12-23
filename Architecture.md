@@ -144,11 +144,15 @@ GraphQL client for Linear API.
 - `client.go` - HTTP client with rate limiting
 - `types.go` - Data structures mirroring Linear schema
 - `queries.go` - GraphQL queries with fragments
+- `stats.go` - Per-operation call tracking (see [[API Stats]])
 
 **Usage:**
 - Sync worker uses it for bulk reads
 - FUSE nodes use it directly for mutations (create, update, delete)
 - Repository uses it for on-demand fetching
+
+**Graceful Shutdown:**
+The client has a `Close()` method that stops the stats logger goroutine. This is called automatically when `LinearFS.Close()` is called on unmount.
 
 ### 7. Marshal Layer (`internal/marshal/`)
 

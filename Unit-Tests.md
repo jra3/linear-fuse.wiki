@@ -423,6 +423,96 @@ func TestWorker_SyncsTeams(t *testing.T) {
 }
 ```
 
+### api package
+
+Tests for API client, types, and stats tracking:
+
+```go
+// stats_test.go - Per-operation call tracking
+func TestAPIStats_Record(t *testing.T) {
+    stats := NewAPIStats()
+    defer stats.Close()
+
+    stats.Record("GetTeams", 100*time.Millisecond, nil)
+    stats.Record("GetTeams", 150*time.Millisecond, nil)
+    stats.Record("UpdateIssue", 200*time.Millisecond, errors.New("failed"))
+
+    // Verify counts and error tracking
+    if stats.operations["GetTeams"].Count != 2 {
+        t.Error("Expected 2 GetTeams calls")
+    }
+    if stats.operations["UpdateIssue"].Errors != 1 {
+        t.Error("Expected 1 error for UpdateIssue")
+    }
+}
+
+func TestExtractOpName(t *testing.T) {
+    tests := []struct {
+        query string
+        want  string
+    }{
+        {"query GetTeams { teams { nodes { id } } }", "GetTeams"},
+        {"mutation UpdateIssue($id: String!) { ... }", "UpdateIssue"},
+        {"{ teams { nodes { id } } }", "unknown"},  // No operation name
+    }
+    // ...
+}
+```
+
+### fs package
+
+Tests for FUSE node behavior without mounting:
+
+```go
+// cycles_test.go - Cycle name formatting
+func TestCycleName(t *testing.T) {
+    tests := []struct {
+        cycle api.Cycle
+        want  string
+    }{
+        {
+            cycle: api.Cycle{Number: 1, Name: ""},
+            want:  "Cycle 1",
+        },
+        {
+            cycle: api.Cycle{Number: 42, Name: "Sprint 42"},
+            want:  "Sprint 42",
+        },
+    }
+    // ...
+}
+
+// search_test.go - Query encoding/decoding
+func TestDecodeSearchQuery(t *testing.T) {
+    tests := []struct {
+        encoded string
+        want    string
+    }{
+        {"hello+world", "hello world"},
+        {"login%20bug", "login bug"},
+    }
+    // ...
+}
+
+// invalidation_test.go - Cache invalidation (no-op methods)
+func TestInvalidateTeamIssues(t *testing.T) {
+    lfs := &LinearFS{}
+    lfs.InvalidateTeamIssues("team-123")  // Should not panic
+}
+```
+
+The fs package has extensive unit tests covering:
+- `cycles_test.go` - Cycle name generation
+- `users_test.go` - User display name formatting
+- `search_test.go` - Query encoding, symlink targets
+- `filter_test.go` - Priority level mapping
+- `comments_test.go` - Comment filename generation
+- `documents_test.go` - Document slug handling
+- `projects_test.go` - Project node behavior
+- `initiatives_test.go` - Initiative node behavior
+- `invalidation_test.go` - Cache invalidation methods
+- `labels_test.go` - Label file node behavior
+
 ## Running Unit Tests
 
 ```bash
