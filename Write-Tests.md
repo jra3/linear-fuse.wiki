@@ -314,3 +314,13 @@ getIssueFromSQLite → Verifies database
            ↓
 getIssueFromAPI → Confirms API was called
 ```
+
+## Relationship to Other Test Types
+
+| Test Type | API Required | Modifies Data | Speed | Purpose |
+|-----------|--------------|---------------|-------|---------|
+| [Unit Tests](Unit-Tests) | No | No | Fastest | Test individual functions |
+| [Fixture Tests](Fixture-Tests) | No | No | Fast | Verify read path |
+| Write Tests | Yes | Yes | Slow | Verify write path |
+
+Write tests are the most comprehensive but slowest. They validate the full stack from FUSE handlers through API mutations to SQLite persistence. Run unit tests and fixture tests first to catch regressions quickly, then write tests to confirm API integration works.

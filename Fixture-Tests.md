@@ -120,16 +120,50 @@ func TestFixtureSomething(t *testing.T) {
 ### Path Helpers
 
 ```go
+// Team paths
 teamPath(teamKey)                      // .../teams/TST
+teamInfoPath(teamKey)                  // .../teams/TST/team.md
+teamStatesPath(teamKey)                // .../teams/TST/states.md
+
+// Issue paths
+issuesPath(teamKey)                    // .../teams/TST/issues
 issueDirPath(teamKey, identifier)      // .../teams/TST/issues/TST-1
 issueFilePath(teamKey, identifier)     // .../teams/TST/issues/TST-1/issue.md
 commentsPath(teamKey, identifier)      // .../teams/TST/issues/TST-1/comments
+commentFilePath(teamKey, id, file)     // .../teams/TST/issues/TST-1/comments/001-....md
+newCommentPath(teamKey, identifier)    // .../teams/TST/issues/TST-1/comments/new.md
 docsPath(teamKey, identifier)          // .../teams/TST/issues/TST-1/docs
+docFilePath(teamKey, id, file)         // .../teams/TST/issues/TST-1/docs/Design.md
+newDocPath(teamKey, identifier)        // .../teams/TST/issues/TST-1/docs/new.md
+
+// Project/cycle paths
 projectsPath(teamKey)                  // .../teams/TST/projects
-labelsPath(teamKey)                    // .../teams/TST/labels
 cyclesPath(teamKey)                    // .../teams/TST/cycles
-myAssignedPath()                       // .../my/assigned
+
+// Label paths
+labelsPath(teamKey)                    // .../teams/TST/labels
+labelFilePath(teamKey, filename)       // .../teams/TST/labels/Bug.md
+
+// Filter view paths
+byPath(teamKey)                        // .../teams/TST/by
+byStatusPath(teamKey, status)          // .../teams/TST/by/status/In Progress
+byAssigneePath(teamKey)                // .../teams/TST/by/assignee
+byLabelPath(teamKey)                   // .../teams/TST/by/label
+searchPath(teamKey)                    // .../teams/TST/search
+
+// User paths
 usersPath()                            // .../users
+userPath(username)                     // .../users/john-doe
+
+// My paths
+myPath()                               // .../my
+myAssignedPath()                       // .../my/assigned
+myCreatedPath()                        // .../my/created
+myActivePath()                         // .../my/active
+
+// Initiative paths
+initiativesPath()                      // .../initiatives
+initiativePath(slug)                   // .../initiatives/test-initiative
 ```
 
 ### Parsing Helpers
@@ -329,8 +363,8 @@ internal/integration/
 
 | Test Type | API Required | Modifies Data | Speed | Purpose |
 |-----------|--------------|---------------|-------|---------|
+| [Unit Tests](Unit-Tests) | No | No | Fastest | Test individual functions |
 | Fixture Tests | No | No | Fast | Verify read path |
 | [Write Tests](Write-Tests) | Yes | Yes | Slow | Verify write path |
-| Unit Tests | No | No | Fast | Test individual functions |
 
-Fixture tests complement write tests - fixtures verify reading works correctly, write tests verify mutations work correctly. Together they provide full coverage of the filesystem interface.
+Unit tests form the foundation, testing packages in isolation. Fixture tests build on top, verifying the FUSE filesystem correctly displays data. Write tests complete the picture by testing mutations against the live API.
