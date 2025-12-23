@@ -427,7 +427,7 @@ func TestWorker_SyncsTeams(t *testing.T) {
 
 ```bash
 # Run all unit tests
-go test ./...
+make test
 
 # Run specific package
 go test -v ./internal/marshal/...
@@ -437,12 +437,42 @@ go test -race ./...
 
 # Run specific test
 go test -v -run '^TestParse$' ./internal/marshal/...
-
-# Run with coverage
-go test -cover ./...
-go test -coverprofile=coverage.out ./...
-go tool cover -html=coverage.out
 ```
+
+## Coverage
+
+```bash
+# Quick coverage summary per package
+make test-cover
+
+# Full coverage report (unit + integration tests merged)
+make coverage
+
+# Open HTML coverage report in browser
+make coverage-html
+```
+
+### Why Integration Tests Need Special Handling
+
+By default, `go test -cover` only measures coverage of the package being tested. For integration tests, this shows `[no statements]` because the integration package only contains test files.
+
+Integration tests exercise code in other packages (fs, repo, db, etc.) via FUSE. Since the FUSE server runs **in-process** (same Go process as tests), we can measure this coverage using `-coverpkg`:
+
+```bash
+# Default: only measures integration package (useless)
+go test ./internal/integration/... -cover
+# coverage: [no statements]
+
+# With -coverpkg: measures packages being exercised (useful!)
+go test ./internal/integration/... -cover \
+  -coverpkg=./internal/fs/...,./internal/repo/...,./internal/db/...
+# coverage: 30.0% of statements
+```
+
+The `make coverage` target handles this automatically by:
+1. Running unit tests with coverage
+2. Running integration tests with `-coverpkg` for cross-package coverage
+3. Merging the coverage profiles into a single report
 
 ## Best Practices
 
