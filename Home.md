@@ -8,6 +8,10 @@ LinearFS is a FUSE filesystem that exposes Linear.app as editable markdown files
 - [[Data Flow]] - How reads and writes work through the system
 - [[Caching]] - SQLite cache, sync worker, and kernel caches
 
+### Database
+
+- [[SQLite Internals]] - Time format handling, connection params, common gotchas
+
 ### Operations
 
 - [[API Stats]] - Monitoring API usage and rate limits
