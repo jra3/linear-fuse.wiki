@@ -274,6 +274,29 @@ The `Flush` handler may not be updating the in-memory issue or SQLite. Check:
 - `UpsertIssue` is called after API success
 - Kernel cache invalidation is working
 
+### Created/deleted items not appearing/disappearing
+For create/delete operations that change directory listings:
+- **Directory inode must be invalidated** - `InvalidateKernelInode(dirIno)` clears the directory listing cache
+- Entry invalidation alone is NOT enough - `InvalidateKernelEntry` only clears individual name lookups
+- Delete must update SQLite - Call `store.Queries().DeleteX(ctx, id)` after API delete
+
+Example fix for document creation:
+```go
+// Wrong: Only invalidates the entry
+lfs.InvalidateKernelEntry(docsDirIno(issueID), "new.md")
+
+// Correct: Invalidates directory listing AND entries
+lfs.InvalidateKernelInode(docsDirIno(issueID))  // Directory readdir cache
+lfs.InvalidateKernelEntry(docsDirIno(issueID), "new.md")
+lfs.InvalidateKernelEntry(docsDirIno(issueID), newDocFilename)
+```
+
+### GraphQL fragment missing fields
+If created items are not properly linked (e.g., document not appearing under issue):
+- Check the GraphQL fragment includes relationship fields (e.g., `issue { id identifier }`)
+- The API returns a partial object if fields aren't requested
+- SQLite upsert uses returned fields to set foreign keys
+
 ## Architecture Reference
 
 ```

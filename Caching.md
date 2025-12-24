@@ -175,15 +175,36 @@ The Linux/macOS kernel caches FUSE data for performance:
 
 ### After Writes
 
-LinearFS explicitly invalidates kernel caches after mutations:
+LinearFS explicitly invalidates kernel caches after mutations. There are two types of invalidation:
+
+1. **Inode invalidation** - Clears the page cache and attributes for a specific file/directory
+2. **Entry invalidation** - Clears a specific name lookup from a directory
+
+**Critical**: For create/delete operations that change directory listings, you must invalidate the **directory inode** (not just the entry). The kernel caches directory listings on the inode, so `EntryNotify` alone won't refresh `readdir` results.
 
 ```go
-// After updating an issue
+// After updating an issue file
 lfs.InvalidateKernelInode(issueIno(issue.ID))
 
-// After creating a comment
-lfs.InvalidateKernelEntry(commentsNodeIno, "new.md")
+// After creating a document - invalidate directory inode AND entries
+lfs.InvalidateKernelInode(docsDirIno(issueID))  // Directory listing cache
+lfs.InvalidateKernelEntry(docsDirIno(issueID), "new.md")
+lfs.InvalidateKernelEntry(docsDirIno(issueID), "new-doc-title.md")
+
+// After deleting a comment - invalidate directory inode AND entry
+lfs.InvalidateKernelInode(commentsDirIno(issueID))  // Directory listing cache
+lfs.InvalidateKernelEntry(commentsDirIno(issueID), "comment-id.md")
 ```
+
+### After Deletes
+
+For delete operations, you must:
+1. Delete from Linear API
+2. Delete from SQLite (so the item is immediately removed from listings)
+3. Invalidate the directory inode (so readdir refreshes)
+4. Invalidate the entry (so lookups fail fast)
+
+If you only delete from API without SQLite, the item will still appear in the filesystem until the next sync cycle.
 
 ## Data Freshness
 
