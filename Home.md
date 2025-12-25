@@ -7,6 +7,7 @@ LinearFS is a FUSE filesystem that exposes Linear.app as editable markdown files
 - [[Architecture]] - System design, components, and directory structure
 - [[Data Flow]] - How reads and writes work through the system
 - [[Caching]] - SQLite cache, sync worker, and kernel caches
+- [[Attachments]] - Embedded files and external link attachments
 
 ### Database
 

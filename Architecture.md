@@ -87,6 +87,8 @@ Implements the virtual filesystem using go-fuse/v2.
 | `InitiativesNode` | initiatives.go | Initiatives |
 | `FilteredIssuesNode` | filter.go | Filtered views (by/) |
 | `SearchNode` | search.go | Full-text search |
+| `AttachmentsNode` | attachments.go | Embedded files directory |
+| `EmbeddedFileNode` | attachments.go | Lazy-fetch file content |
 
 ### 3. Repository Layer (`internal/repo/`)
 
@@ -172,12 +174,14 @@ Converts between markdown and API types.
 │   ├── states.md                # Workflow states (read-only)
 │   ├── labels.md                # Available labels (read-only)
 │   ├── issues/{ID}/
-│   │   ├── issue.md             # Issue content (read/write)
+│   │   ├── issue.md             # Issue content (read/write, links in frontmatter)
 │   │   ├── comments/
 │   │   │   ├── new.md           # Write-only: create comment
 │   │   │   └── {id}.md          # Existing comments (read/write)
 │   │   ├── docs/
 │   │   │   └── {slug}.md        # Documents (read/write)
+│   │   ├── attachments/         # Embedded files (read-only, lazy-fetch)
+│   │   │   └── {filename}       # Downloaded on first read
 │   │   └── children/            # Sub-issue symlinks
 │   ├── by/
 │   │   ├── status/{name}/       # Issues by status

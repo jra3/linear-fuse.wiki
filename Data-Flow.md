@@ -241,5 +241,53 @@ Some data is fetched on-demand rather than synced:
 - **Comments**: Fetched when you first access an issue's comments/
 - **Documents**: Fetched when you first access docs/
 - **Project updates**: Fetched when you access updates/
+- **Embedded files**: Downloaded from CDN on first read (see below)
 
 These are cached in SQLite after first access and refreshed by the sync worker.
+
+## Embedded File Fetch Flow
+
+When you read a file from `attachments/`:
+
+```
+1. cat /teams/ENG/issues/ENG-123/attachments/screenshot.png
+   │
+   ▼
+2. EmbeddedFileNode.Read()
+   │
+   ▼
+3. LinearFS.FetchEmbeddedFile()
+   │  Check in-memory cache first
+   │
+   ▼
+4. HTTP GET to Linear CDN
+   │  https://uploads.linear.app/...
+   │  Authorization header included
+   │
+   ▼
+5. Cache content in memory
+   │  For subsequent reads in same session
+   │
+   ▼
+6. Return file bytes
+```
+
+**Key points:**
+- File metadata (URL, filename, size) synced during background sync
+- Actual file content downloaded lazily on first read
+- Content cached in memory for the session
+- Read-only (cannot upload via filesystem)
+
+## External Link Attachments
+
+External attachments (GitHub PRs, Slack, Figma) are synced as metadata
+and displayed in the `links:` section of issue.md frontmatter:
+
+```yaml
+links:
+  - type: github-pr
+    title: "feat: Fix auth"
+    url: https://github.com/...
+```
+
+These don't require lazy-fetch—they're just URLs stored in SQLite.
