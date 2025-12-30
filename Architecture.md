@@ -185,25 +185,26 @@ Converts between markdown and API types.
 │   │   └── children/            # Sub-issue symlinks
 │   ├── by/
 │   │   ├── status/{name}/       # Issues by status
-│   │   ├── priority/{level}/    # Issues by priority
-│   │   ├── assignee/{email}/    # Issues by assignee
 │   │   ├── label/{name}/        # Issues by label
-│   │   └── unassigned/          # Unassigned issues
+│   │   └── assignee/{name}/     # Issues by assignee (includes "unassigned")
+│   ├── search/{query}/          # Full-text search results
 │   ├── projects/{slug}/
 │   │   ├── project.md           # Project info (read/write)
 │   │   ├── docs/                # Project documents
-│   │   └── updates/             # Status updates
-│   └── cycles/{name}/           # Sprint issues
+│   │   ├── updates/             # Status updates
+│   │   └── {TEAM-*}             # Issue symlinks
+│   └── cycles/
+│       ├── current              # Symlink to active cycle
+│       └── {name}/              # Sprint issues
 ├── users/{name}/                # Per-user issue symlinks
 ├── my/
 │   ├── assigned/                # My assigned issues
 │   ├── created/                 # My created issues
 │   └── active/                  # My active issues
-├── initiatives/{slug}/
-│   ├── initiative.md            # Initiative info
-│   ├── projects/                # Linked projects
-│   └── updates/                 # Status updates
-└── search/{query}/              # Full-text search results
+└── initiatives/{slug}/
+    ├── initiative.md            # Initiative info
+    ├── projects/                # Linked projects
+    └── updates/                 # Status updates
 ```
 
 ## Key Design Patterns
