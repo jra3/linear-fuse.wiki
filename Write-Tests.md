@@ -283,11 +283,11 @@ For create/delete operations that change directory listings:
 Example fix for document creation:
 ```go
 // Wrong: Only invalidates the entry
-lfs.InvalidateKernelEntry(docsDirIno(issueID), "new.md")
+lfs.InvalidateKernelEntry(docsDirIno(issueID), "_create")
 
 // Correct: Invalidates directory listing AND entries
 lfs.InvalidateKernelInode(docsDirIno(issueID))  // Directory readdir cache
-lfs.InvalidateKernelEntry(docsDirIno(issueID), "new.md")
+lfs.InvalidateKernelEntry(docsDirIno(issueID), "_create")
 lfs.InvalidateKernelEntry(docsDirIno(issueID), newDocFilename)
 ```
 

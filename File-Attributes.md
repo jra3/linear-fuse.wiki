@@ -100,7 +100,7 @@ File permissions indicate what operations are allowed:
 |------------|---------|----------|
 | `-r--r--r--` (0444) | Read-only | `team.md`, `states.md`, `initiative.md` |
 | `-rw-r--r--` (0644) | Editable | `issue.md`, `project.md`, comments, docs |
-| `--w-------` (0200) | Write-only trigger | `new.md` files |
+| `--w-------` (0200) | Write-only trigger | `_create` files |
 | `drwxr-xr-x` (0755) | Directory | All directories |
 | `lrwxrwxrwx` (0777) | Symlink | Issue symlinks in filtered views |
 

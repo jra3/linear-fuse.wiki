@@ -102,10 +102,10 @@ When you edit `issue.md` and save:
 
 ## Comment Creation Flow
 
-Writing to `new.md` (write-only trigger):
+Writing to `_create` (write-only trigger):
 
 ```
-1. echo "Comment text" > .../comments/new.md
+1. echo "Comment text" > .../comments/_create
    │
    ▼
 2. NewCommentNode.Write()

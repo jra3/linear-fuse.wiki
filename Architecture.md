@@ -176,7 +176,7 @@ Converts between markdown and API types.
 │   ├── issues/{ID}/
 │   │   ├── issue.md             # Issue content (read/write, links in frontmatter)
 │   │   ├── comments/
-│   │   │   ├── new.md           # Write-only: create comment
+│   │   │   ├── _create           # Write-only: create comment
 │   │   │   └── {id}.md          # Existing comments (read/write)
 │   │   ├── docs/
 │   │   │   └── {slug}.md        # Documents (read/write)
@@ -249,7 +249,7 @@ Writes go directly to Linear API, not SQLite:
 
 ### Write-Only Triggers
 
-`new.md` files in comments/updates directories:
+`_create` files in comments/updates directories:
 - Always appear empty (size 0)
 - Writing creates new item in Linear
 - Content is consumed, not stored

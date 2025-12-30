@@ -27,7 +27,7 @@ Fixture tests validate that the FUSE filesystem correctly displays data from SQL
 - **File contents** - Frontmatter contains required fields, body content is correct
 - **Symlinks** - Links resolve to correct targets (by/status, by/label, children, etc.)
 - **Filter views** - Issues appear in correct filtered directories
-- **File permissions** - new.md is write-only, regular files are readable
+- **File permissions** - _create is write-only, regular files are readable
 
 ### What Fixture Tests Do NOT Validate
 
@@ -131,10 +131,10 @@ issueDirPath(teamKey, identifier)      // .../teams/TST/issues/TST-1
 issueFilePath(teamKey, identifier)     // .../teams/TST/issues/TST-1/issue.md
 commentsPath(teamKey, identifier)      // .../teams/TST/issues/TST-1/comments
 commentFilePath(teamKey, id, file)     // .../teams/TST/issues/TST-1/comments/001-....md
-newCommentPath(teamKey, identifier)    // .../teams/TST/issues/TST-1/comments/new.md
+newCommentPath(teamKey, identifier)    // .../teams/TST/issues/TST-1/comments/_create
 docsPath(teamKey, identifier)          // .../teams/TST/issues/TST-1/docs
 docFilePath(teamKey, id, file)         // .../teams/TST/issues/TST-1/docs/Design.md
-newDocPath(teamKey, identifier)        // .../teams/TST/issues/TST-1/docs/new.md
+newDocPath(teamKey, identifier)        // .../teams/TST/issues/TST-1/docs/_create
 
 // Project/cycle paths
 projectsPath(teamKey)                  // .../teams/TST/projects
@@ -189,7 +189,7 @@ func TestFixtureIssueDirectoryContents(t *testing.T) {
 
 func TestFixtureCommentsDirectoryListing(t *testing.T) {
     entries, err := os.ReadDir(commentsPath(testTeamKey, "TST-1"))
-    // Verify: new.md + expected comment files
+    // Verify: _create + expected comment files
 }
 ```
 
@@ -276,7 +276,7 @@ Verify file permissions are correct:
 func TestFixtureNewMdWriteOnly(t *testing.T) {
     _, err := os.ReadFile(newCommentPath(testTeamKey, "TST-1"))
     if err == nil {
-        t.Error("new.md should be write-only and not readable")
+        t.Error("_create should be write-only and not readable")
     }
 }
 ```

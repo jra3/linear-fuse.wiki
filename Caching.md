@@ -188,7 +188,7 @@ lfs.InvalidateKernelInode(issueIno(issue.ID))
 
 // After creating a document - invalidate directory inode AND entries
 lfs.InvalidateKernelInode(docsDirIno(issueID))  // Directory listing cache
-lfs.InvalidateKernelEntry(docsDirIno(issueID), "new.md")
+lfs.InvalidateKernelEntry(docsDirIno(issueID), "_create")
 lfs.InvalidateKernelEntry(docsDirIno(issueID), "new-doc-title.md")
 
 // After deleting a comment - invalidate directory inode AND entry
