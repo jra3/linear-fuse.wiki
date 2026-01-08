@@ -118,13 +118,13 @@ The `recentCalls` slice stores timestamps of all API calls. Old entries (>1 hour
 ```
 [API-STATS] 5min: 120 calls | 890/hr (59.3% of limit) | rate-wait: 45.2s
   GetTeamIssuesPage          450  avg:180ms
-  SearchIssues               280  avg:220ms
-  GetIssueComments           160  avg:95ms
+  GetIssueComments           280  avg:95ms
+  UpdateIssue                160  avg:220ms
 ```
 
 - High percentage of limit - may need to reduce sync frequency
 - Significant rate-wait time - requests are being throttled
-- Consider if search or comments are being over-fetched
+- Consider if comments are being over-fetched
 
 ### Error Pattern
 

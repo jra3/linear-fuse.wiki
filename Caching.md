@@ -16,11 +16,6 @@ LinearFS uses SQLite as a persistent cache with background sync, plus kernel-lev
 │  │  │ issues  │ │ teams   │ │ users   │ │ states  │  ...     │ │
 │  │  │  1604   │ │    2    │ │   16    │ │   12    │          │ │
 │  │  └─────────┘ └─────────┘ └─────────┘ └─────────┘          │ │
-│  │                                                             │ │
-│  │  ┌─────────────────────────────────────────────────────┐   │ │
-│  │  │              FTS5 Search Index                       │   │ │
-│  │  │         (issues_fts - title, description)            │   │ │
-│  │  └─────────────────────────────────────────────────────┘   │ │
 │  └────────────────────────────────────────────────────────────┘ │
 │                              ▲                                   │
 │                              │ Sync Worker                       │
@@ -84,22 +79,6 @@ CREATE INDEX idx_issues_project ON issues(project_id);
 -- Filter by cycle
 CREATE INDEX idx_issues_cycle ON issues(cycle_id);
 ```
-
-### Full-Text Search
-
-FTS5 virtual table for instant search:
-
-```sql
-CREATE VIRTUAL TABLE issues_fts USING fts5(
-    identifier,
-    title,
-    description,
-    content='issues',
-    content_rowid='rowid'
-);
-```
-
-Triggers keep FTS in sync with issues table automatically.
 
 ## Sync Worker
 
@@ -212,7 +191,6 @@ If you only delete from API without SQLite, the item will still appear in the fi
 |----------|---------|--------|
 | Read issue | <1ms | SQLite |
 | Filter by status | <1ms | SQLite index |
-| Full-text search | <10ms | SQLite FTS5 |
 | After your edit | Immediate | Kernel cache invalidated |
 | After teammate edit | Up to 2 min | Next sync cycle |
 | After restart | Immediate | SQLite persists |
@@ -271,7 +249,6 @@ Mount with existing cache:
 | List team issues | 1-5ms |
 | Filter by status | <1ms |
 | Filter by assignee | <1ms |
-| Full-text search | 1-10ms |
 | List comments | 1-2ms (after first fetch) |
 
 ## Comparison: Old vs New
@@ -281,6 +258,5 @@ Mount with existing cache:
 | Persistence | Lost on restart | Survives restart |
 | Memory usage | Grows with data | Constant (~50MB) |
 | Cold start | Slow (full API fetch) | Fast (local read) |
-| Search | No | Yes (FTS5) |
 | Consistency | 20+ separate caches | Single source of truth |
 | Offline | No | Yes (within sync interval) |

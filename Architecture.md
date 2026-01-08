@@ -76,6 +76,7 @@ Implements the virtual filesystem using go-fuse/v2.
 | `IssuesNode` | issues.go | Issues listing |
 | `IssueDirectoryNode` | issues.go | Issue container |
 | `IssueFileNode` | issues.go | issue.md (read/write) |
+| `ErrorFileNode` | issues.go | .error (validation errors) |
 | `CommentsNode` | comments.go | Comments directory |
 | `CommentNode` | comments.go | Single comment |
 | `NewCommentNode` | comments.go | Write-only trigger |
@@ -86,7 +87,6 @@ Implements the virtual filesystem using go-fuse/v2.
 | `CyclesNode` | cycles.go | Cycles/sprints |
 | `InitiativesNode` | initiatives.go | Initiatives |
 | `FilteredIssuesNode` | filter.go | Filtered views (by/) |
-| `SearchNode` | search.go | Full-text search |
 | `AttachmentsNode` | attachments.go | Embedded files directory |
 | `EmbeddedFileNode` | attachments.go | Lazy-fetch file content |
 
@@ -123,7 +123,6 @@ SQLite storage with sqlc-generated queries.
 **Key tables:** issues, teams, users, states, labels, cycles, projects, comments, documents, initiatives
 
 **Features:**
-- FTS5 full-text search on issues
 - WAL mode for concurrent access
 - Proper timestamp formatting via `_time_format=sqlite`
 
@@ -182,12 +181,12 @@ Converts between markdown and API types.
 │   │   │   └── {slug}.md        # Documents (read/write)
 │   │   ├── attachments/         # Embedded files (read-only, lazy-fetch)
 │   │   │   └── {filename}       # Downloaded on first read
-│   │   └── children/            # Sub-issue symlinks
+│   │   ├── children/            # Sub-issue symlinks
+│   │   └── .error               # Last validation error (read-only)
 │   ├── by/
 │   │   ├── status/{name}/       # Issues by status
 │   │   ├── label/{name}/        # Issues by label
 │   │   └── assignee/{name}/     # Issues by assignee (includes "unassigned")
-│   ├── search/{query}/          # Full-text search results
 │   ├── projects/{slug}/
 │   │   ├── project.md           # Project info (read/write)
 │   │   ├── docs/                # Project documents
@@ -215,7 +214,6 @@ All reads go through SQLite. The sync worker keeps it fresh. This provides:
 - Instant reads (no API latency)
 - Offline capability (within sync interval)
 - Consistent data across views
-- Full-text search via FTS5
 
 ### Repository Pattern
 
@@ -253,6 +251,14 @@ Writes go directly to Linear API, not SQLite:
 - Always appear empty (size 0)
 - Writing creates new item in Linear
 - Content is consumed, not stored
+
+### Validation Errors
+
+Invalid frontmatter values return `EINVAL` and store error details in `.error`:
+- Each issue directory has a virtual `.error` file
+- Contains detailed error message on write failure
+- Cleared on successful write
+- Helps LLMs and scripts understand validation failures
 
 ## Configuration
 

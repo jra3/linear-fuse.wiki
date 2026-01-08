@@ -39,8 +39,8 @@ ls ~/mnt/linear/teams/ENG/issues/
 # Edit an issue
 vim ~/mnt/linear/teams/ENG/issues/ENG-123/issue.md
 
-# Search
-ls ~/mnt/linear/teams/ENG/search/login%20bug/
+# Check validation errors after failed write
+cat ~/mnt/linear/teams/ENG/issues/ENG-123/.error
 ```
 
 ## Links

@@ -100,6 +100,43 @@ When you edit `issue.md` and save:
 
 **Key point:** Writes go directly to API. SQLite is updated by sync worker.
 
+## Validation Error Flow
+
+When a write fails due to invalid frontmatter:
+
+```
+1. Editor saves file with invalid data
+   │  e.g., status: "Invalid State"
+   │
+   ▼
+2. IssueFileNode.Flush()
+   │
+   ▼
+3. Parse and Validate
+   │  marshal.MarkdownToIssueUpdate()
+   │  Reference SQLite for valid states/labels
+   │
+   ▼
+4. Validation Fails
+   │  State not found in states table
+   │
+   ▼
+5. Store Error
+   │  lfs.SetIssueError(issueID, message)
+   │  Error includes field name, value, and reason
+   │
+   ▼
+6. Return EINVAL
+   │  Flush returns syscall.EINVAL
+   │
+   ▼
+7. User checks error
+   │  cat .../issues/ENG-123/.error
+   │  Shows: Field: status, Value: "Invalid State", Error: ...
+```
+
+**Key point:** Errors are stored in memory and readable via `.error` file. Cleared on successful write.
+
 ## Comment Creation Flow
 
 Writing to `_create` (write-only trigger):
@@ -157,30 +194,6 @@ Reading `/mnt/linear/teams/ENG/by/status/Todo/`:
 
 **Key point:** Filters use SQLite indexes, no API calls.
 
-## Search Flow
-
-Reading `/mnt/linear/teams/ENG/search/login%20bug/`:
-
-```
-1. ls /teams/ENG/search/login%20bug/
-   │
-   ▼
-2. SearchResultsNode.Readdir()
-   │
-   ▼
-3. Repository.SearchTeamIssues()
-   │
-   ▼
-4. SQLite FTS5 Query
-   │  SELECT * FROM issues
-   │  JOIN issues_fts ON ...
-   │  WHERE issues_fts MATCH 'login bug'
-   │  Full-text search, instant
-   │
-   ▼
-5. Return as symlinks
-```
-
 ## Background Sync Flow
 
 The sync worker runs continuously:
@@ -207,7 +220,6 @@ Every 2 minutes:
        │
        ▼
        Upsert to SQLite
-       │  FTS5 triggers update search index
 ```
 
 **First sync:** Full fetch of all data (~30s for large workspaces)
